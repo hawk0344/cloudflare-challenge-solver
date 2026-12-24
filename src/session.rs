@@ -81,6 +81,7 @@ pub fn enter(session: Arc<Session>) {
 /// keeps a single process-wide default. Linking with `-Wl,--wrap=<WRAPPED_SYMBOL>` routes every
 /// one of those reads to `__wrap_...` below, which answers with the zone of the session entered
 /// on the calling thread. Without the wrap the zone stays process wide and the first one wins.
+#[cfg(target_os = "linux")]
 pub mod zone {
   use std::cell::RefCell;
   use std::ffi::c_void;
@@ -165,6 +166,41 @@ pub mod zone {
       let active = PROCESS_ZONE.get().expect("time zone");
       if active != zone {
         return Err(format!("time zone is process wide (link with -Wl,--wrap={WRAPPED_SYMBOL} for one per session): {active} is already active, {zone} was asked for"));
+      }
+      return Ok(());
+    }
+    if !v8::icu::set_default_time_zone(zone) {
+      return Err(format!("time zone {zone} is unknown to ICU"));
+    }
+    Ok(())
+  }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub mod zone {
+  use std::sync::OnceLock;
+
+  /// The symbol `-Wl,--wrap` would intercept. Windows has no such feature, so the ICU default
+  /// zone stays process wide and `claim` refuses a second, different one.
+  pub const WRAPPED_SYMBOL: &str = "_ZN6icu_788TimeZone13createDefaultEv";
+
+  static PROCESS_ZONE: OnceLock<String> = OnceLock::new();
+
+  pub(crate) fn enter(_zone: Option<&str>) {}
+
+  pub fn current() -> String {
+    PROCESS_ZONE.get().cloned().unwrap_or_default()
+  }
+
+  pub fn per_thread() -> bool {
+    false
+  }
+
+  pub fn claim(zone: &str) -> Result<(), String> {
+    if PROCESS_ZONE.set(zone.to_string()).is_err() {
+      let active = PROCESS_ZONE.get().expect("time zone");
+      if active != zone {
+        return Err(format!("time zone is process wide on this platform: {active} is already active, {zone} was asked for"));
       }
       return Ok(());
     }
